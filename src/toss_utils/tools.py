@@ -165,7 +165,7 @@ def build_tools(get_client: Callable[[], "TossClient"]) -> list[ToolSpec]:
         ensure_available()
         return collect(C(), topics, max(1.0, min(float(seconds), 30.0)), max(1, min(max_messages, 200)))
 
-    @tool("read", "기록 중인 실시간 DB(`toss record`)에서 최근 봉을 조회. WebSocket 연결을 쓰지 않음. "
+    @tool("read", "기록 중인 실시간 DB(`toss realtime record`)에서 최근 봉을 조회. WebSocket 연결을 쓰지 않음. "
                   "interval 1s|1m, minutes 최대 390. 기록이 없으면 not-found 오류.")
     def get_live_bars(symbol: str, minutes: float = 30, interval: Literal["1s", "1m"] = "1m") -> list:
         from .recorder import default_db, query_bars

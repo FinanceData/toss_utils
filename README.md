@@ -9,8 +9,7 @@
 | 계좌·자산·거래내역·주문 조회 | ✅ 읽기 |
 | 주문·정정·취소, 조건주문(SINGLE/OCO/OTO) 등록·취소 | ✅ **안전장치 + 미리보기 → 확인 → 전송** |
 | 에이전트용 MCP 서버 (`toss-mcp`) | ✅ 조회·추적·미리보기 26개 도구, **전송 도구 없음** |
-| 실시간 기록과 동시 분석: `toss record` · `toss live` · `toss archive` | ✅ 원본 NDJSON.gz + SQLite(WAL) + Parquet |
-| 실시간 (WebSocket): `toss stream`, `RealtimeStream` | ✅ 체결·호가·내 주문·조건주문 이벤트, 자동 재연결·재선언·PING·재동기화 |
+| 실시간 기록과 동시 분석: `toss realtime record` · `status|bars|book|trades|orders` · `archive` | ✅ 원본 NDJSON.gz + SQLite(WAL) + Parquet |
 | WebSocket 공유 데몬, 조건주문 수정 | ⏳ 아직 없음 |
 
 > ⚠️ **토스증권 Open API에는 모의투자 환경이 없습니다.** 전송한 주문은 실제 계좌에서 바로 체결됩니다. 이 도구는 기본적으로 **미리보기만** 하고, 사람이 확인해야 전송합니다.
@@ -236,16 +235,14 @@ toss policy kill
 
 이 명령을 실행하면 새 주문, 정정, 조건주문 등록이 모두 막힙니다. 취소는 계속 할 수 있습니다. 해제는 `toss policy unkill`입니다.
 
-### 2-7. 실시간 (WebSocket)
+### 2-7. 실시간 (WebSocket): 토픽과 규칙
 `websockets` 패키지가 필요합니다. `.[mcp]`로 설치했다면 이미 들어 있고, CLI만 쓴다면 아래처럼 설치합니다.
 
 ```bash
 uv tool install --editable ".[ws]" --force
 ```
 
-```bash
-toss stream trade:kr:005930 orderbook:kr:005930 order --seconds 30
-```
+명령은 아래 2-8의 `toss realtime record`입니다. 받은 이벤트를 저장하고 집계합니다. 라이브러리(`RealtimeStream`)로는 이벤트를 그대로 받을 수 있습니다.
 
 | 토픽 | 의미 |
 |---|---|
@@ -254,10 +251,10 @@ toss stream trade:kr:005930 orderbook:kr:005930 order --seconds 30
 | `order` | 내 주문 이벤트 (접수, 체결, 정정, 취소, 거부). 기본 계좌 사용 |
 | `cond` | 내 조건주문 이벤트 (감시, 발동, 완료, 만료, 취소, 수정) |
 
-- 출력은 **NDJSON**(한 줄에 JSON 하나)입니다. `type`이 `status`(연결 상태), `subscriptions`(구독 결과), `resync`(주문 채널 연결 직후 REST 스냅샷), `message`(실시간 데이터), `error` 중 하나입니다.
-- 종료: `--seconds N`, `--count N`(데이터 N건), 또는 Ctrl-C. `--log FILE`로 이벤트를 파일에 함께 기록합니다.
+- 이벤트의 `type`은 `status`(연결 상태), `subscriptions`(구독 결과), `resync`(주문 채널 연결 직후 REST 스냅샷), `message`(실시간 데이터), `error` 중 하나입니다.
+- 종료: `--seconds N`, `--count N`(데이터 N건), 또는 Ctrl-C.
 - 자동 처리: 60초마다 `PING`, 끊기면 지수 백오프로 재연결하고 구독을 다시 선언, `auth-revoked`면 새 토큰으로 재연결, 거부된 토픽은 다음 선언에서 제외
-- ⚠️ **계정당 동시 연결은 2개**입니다. `toss stream`을 여러 개 띄우거나 MCP `sample_realtime`과 함께 쓰면 가장 오래된 연결이 끊깁니다 (자동 재연결이 서로를 밀어낼 수 있음).
+- ⚠️ **계정당 동시 연결은 2개**입니다. `toss realtime record`를 여러 개 띄우거나 MCP `sample_realtime`과 함께 쓰면 가장 오래된 연결이 끊깁니다 (자동 재연결이 서로를 밀어낼 수 있음).
 - 시세는 유실될 수 있고(LOSSY), 주문 이벤트는 연결 안에서만 유실이 없습니다. 끊겼다 다시 붙으면 `resync` 스냅샷으로 상태를 맞추세요.
 - 주문 이벤트에는 정정 전 ID와 연결하는 필드가 없어서, 주문 ID 추적(`order track`)의 연결 기록을 실시간 이벤트로 채울 수는 없습니다.
 
@@ -279,15 +276,15 @@ asyncio.run(main())
 snapshot = collect(c, ["trade:kr:005930"], seconds=5)     # 동기 코드에서 5초간 모으기
 ```
 
-### 2-8. 실시간 기록과 동시 분석 (`toss record` · `toss live` · `toss archive`)
+### 2-8. 실시간 기록과 동시 분석 (`toss realtime ...`)
 **기록 프로세스 하나**가 WebSocket 연결 1개로 받아서 저장하고, 분석은 다른 프로세스에서 같은 DB를 **동시에** 읽습니다. 분석 프로그램을 여러 개 띄워도 WebSocket 연결은 1개로 유지됩니다.
 
 ```text
-toss record ─▶ ① 원본  ~/.local/share/toss/raw/date=YYYY-MM-DD/HH.ndjson.gz  (받은 그대로 + recv_ns)
+toss realtime record ─▶ ① 원본  ~/.local/share/toss/raw/date=YYYY-MM-DD/HH.ndjson.gz  (받은 그대로 + recv_ns)
             ─▶ ② 실시간 DB ~/.local/share/toss/live.db  (SQLite WAL, 0.25초마다 묶어서 기록)
                   trades · bars_1s · bars_1m(OHLCV·거래대금·VWAP) · book_top(최우선 호가) · gaps · order_events · orders_latest
-toss live   ─▶ ② 를 읽기 전용으로 조회 (키·연결 불필요)
-toss archive ─▶ ③ 하루치를 ~/.local/share/toss/parquet/<표>/date=YYYY-MM-DD/ 로 (DuckDB 로 조회)
+toss realtime status|bars|book|trades|orders ─▶ ② 를 읽기 전용으로 조회 (키·연결 불필요)
+toss realtime archive ─▶ ③ 하루치를 ~/.local/share/toss/parquet/<표>/date=YYYY-MM-DD/ 로 (DuckDB 로 조회)
 ```
 
 설치 (Parquet 보관에 DuckDB 필요):
@@ -299,27 +296,27 @@ uv tool install --editable ".[mcp,analytics]" --force
 기록 시작 (터미널 하나에 띄워 둡니다. Ctrl-C로 종료):
 
 ```bash
-toss record trade:kr:005930 orderbook:kr:005930 trade:kr:000660 orderbook:kr:000660 order
+toss realtime record trade:kr:005930 orderbook:kr:005930 trade:kr:000660 orderbook:kr:000660 order
 ```
 
 다른 터미널이나 노트북에서 동시에 조회:
 
 ```bash
-toss live status
+toss realtime status
 ```
 
 ```bash
-toss live bars 005930 --interval 1m --minutes 30
+toss realtime bars 005930 --interval 1m --minutes 30
 ```
 
 ```bash
-toss live book 005930
+toss realtime book 005930
 ```
 
 장 마감 후 Parquet으로 보관하고, 7일보다 오래된 실시간 DB 행 정리:
 
 ```bash
-toss archive --prune-days 7
+toss realtime archive --prune-days 7
 ```
 
 | 표 (SQLite) | 내용 |
@@ -330,7 +327,7 @@ toss archive --prune-days 7
 | `gaps` | 재연결 구간 = 데이터 공백 (시세에는 sequence가 없어 공백은 이것으로만 알 수 있음) |
 | `order_events`, `orders_latest`, `cond_latest` | 내 주문·조건주문 이벤트와 최신 상태. 재연결 후 스냅샷에 없는 진행 중 주문은 `CHECK_REST`로 표시 |
 
-- **가격과 수량은 정수로 스케일**합니다: `price_e4` = 가격×10⁴, `volume_e6` = 수량×10⁶. SQLite에는 decimal이 없어서 float 대신 이렇게 저장합니다. `toss live`와 Parquet에서는 정확한 decimal로 바꿔 보여줍니다.
+- **가격과 수량은 정수로 스케일**합니다: `price_e4` = 가격×10⁴, `volume_e6` = 수량×10⁶. SQLite에는 decimal이 없어서 float 대신 이렇게 저장합니다. `toss realtime status|bars|…`와 Parquet에서는 정확한 decimal로 바꿔 보여줍니다.
 - **호가 상태** `crossed`: 0 정상, 1 매도1 = 매수1(locked), 2 매도1 < 매수1(crossed). 국내는 KRX+NXT 통합 호가라서 1과 2가 흔합니다 (실측: 삼성전자 프레임의 약 40%). 스프레드가 0이나 음수일 수 있으니 분석할 때 걸러내세요.
 - Parquet의 시각 열(`ts`)은 **UTC 기준 시각**(시간대 정보 없음)입니다. 한국 시간으로 보려면 `(ts AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Seoul'`로 변환하세요.
 - 실측 (2026-11-17, 2종목 체결과 호가, 60초): 실시간 데이터 4,561건 → 체결 1,269행, 호가 프레임 3,292개 중 121행만 저장. 원본 NDJSON.gz는 약 200KB, DB는 약 250KB.
@@ -551,7 +548,6 @@ def human_approve_and_submit(confirm_id: str) -> dict:
 | `ledger.jsonl` | 이 도구로 전송한 주문의 추정 금액 (하루 한도 계산용) |
 | `lineage.jsonl` | 주문 ID 연결 기록 (생성 → 정정 → 취소), `order track`에서 사용 |
 | `~/.local/share/toss/` (`TOSS_DATA`로 변경) | 실시간 기록: `raw/`(원본 NDJSON.gz), `live.db`(SQLite WAL), `parquet/`(보관) |
-| (선택) `toss stream --log` 파일 | 받은 실시간 이벤트 기록 |
 | `audit.jsonl` | 모든 API 호출 메타데이터 (경로, 상태, requestId, 오류 코드). 요청·응답 본문은 기록하지 않음 |
 
 ## 6. 문제 해결
@@ -591,7 +587,7 @@ uv run pytest -q
 - 국내·미국 주문 규칙과 OCO 규칙
 - 네트워크 오류 시 같은 `clientOrderId`로 재시도하는지
 - 정정·취소 후 예전 ID로 추적·정정·취소해도 최신 ID로 처리되는지, 연결 기록이 없을 때 stale 경고를 내는지
-- 실시간 기록: 봉·VWAP 집계, flush를 나눠도 봉 합계가 맞는지, 고가 종목 대량 체결 오버플로(실측 회귀), 호가 상태(정상·같음·역전), 재연결 공백, 재동기화 후 `CHECK_REST`, **기록 중 다른 연결에서 동시 읽기(WAL)**, 원본 NDJSON.gz, Parquet decimal 정확도, 키 없이 `toss live`, MCP 읽기 도구
+- 실시간 기록: 봉·VWAP 집계, flush를 나눠도 봉 합계가 맞는지, 고가 종목 대량 체결 오버플로(실측 회귀), 호가 상태(정상·같음·역전), 재연결 공백, 재동기화 후 `CHECK_REST`, **기록 중 다른 연결에서 동시 읽기(WAL)**, 원본 NDJSON.gz, Parquet decimal 정확도, 키 없이 `toss realtime status|bars|…`, MCP 읽기 도구
 - 실시간: 로컬 WebSocket 가짜 서버로 선언 형식, PING, auth-revoked·server-shutdown 재연결과 재선언, 거부 토픽 제외, 핸드셰이크 401·403, 느린 소비자에서 주문 이벤트 무손실, CLI NDJSON, MCP 도구
 - MCP: 전송 도구가 없는지, 미리보기 도구가 주문을 보내지 않는지, 취소가 정책으로 막히는지, 스키마와 힌트, 실제 프로세스의 stdout이 JSON-RPC만 내보내는지
 - CLI 종료 코드
