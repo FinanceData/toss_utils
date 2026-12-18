@@ -226,3 +226,90 @@ def test_mcp_live_tools_read_db(tmp_path, monkeypatch):
     out = tools["get_live_top_of_book"].fn(symbol="005930")
     assert out["ok"] and out["result"]["ask1"] == "193600"
     assert tools["get_live_status"].fn()["result"]["rows"]["trades"] == 2
+
+
+# ---------------------------------------------------------------- 호가 깊이 · 재연결 체결 보충
+def deep_book(sym, n=10, q2="3", ts=T0):
+    return {"type": "message", "topic": f"orderbook:kr:{sym}",
+            "data": {"timestamp": ts, "currency": "KRW",
+                     "asks": [{"price": str(101 + i), "volume": "10" if i != 1 else q2} for i in range(n)],
+                     "bids": [{"price": str(100 - i), "volume": "7"} for i in range(n)]}}
+
+
+def test_book_depth_stores_n_levels_and_detects_deep_changes():
+    now = time.time_ns()
+    legacy = R.Aggregator(book_interval=10)                 # 기본: 5단계 저장, 최우선 호가만 비교
+    legacy.on_event(deep_book("005930", q2="3"), now)
+    legacy.on_event(deep_book("005930", q2="4"), now + 1_000)   # 2호가 잔량만 변경 → 기록 안 함
+    rows = legacy.drain().book
+    assert len(rows) == 1 and len(json.loads(rows[0][9])) == 5
+
+    deep = R.Aggregator(book_interval=10, book_depth=10)    # 10단계 저장, 어느 단계든 바뀌면 기록
+    deep.on_event(deep_book("005930", q2="3"), now)
+    deep.on_event(deep_book("005930", q2="3"), now + 1_000)     # 같음 → 기록 안 함
+    deep.on_event(deep_book("005930", q2="4"), now + 2_000)     # 2호가 잔량 변경 → 기록
+    rows = deep.drain().book
+    assert len(rows) == 2 and len(json.loads(rows[0][9])) == 10 and len(json.loads(rows[0][10])) == 10
+    with pytest.raises(ValueError):
+        R.Aggregator(book_depth=0)
+
+
+def test_add_backfill_skips_known_trades_and_updates_bars():
+    agg = R.Aggregator()
+    topic = "trade:kr:005930"
+    now = time.time_ns()
+    agg.on_event(trade(topic, "100", "1", ts="2026-11-17T12:00:00.100+09:00"), now)
+    agg.drain()
+    rest_rows = [{"timestamp": "2026-11-17T12:00:00.100+09:00", "price": "100", "volume": "1"},   # 이미 있음
+                 {"timestamp": "2026-11-17T12:00:00.200+09:00", "price": "101", "volume": "2"},
+                 {"timestamp": "2026-11-17T12:00:00.300+09:00", "price": "bad"}]                  # 불량 행은 무시
+    assert agg.add_backfill(topic, rest_rows, now) == 1
+    assert agg.add_backfill(topic, rest_rows, now) == 0                                           # 두 번째는 모두 중복
+    b = agg.drain()
+    assert len(b.trades) == 1 and b.trades[0][4] == R.to_e4("101")
+    assert b.bars_1m[0][7] == 1 and agg.counts["backfilled"] == 1
+
+
+def test_record_backfills_after_reconnect(setup, tmp_path):  # noqa: F811
+    rest, fws, c = setup
+    rest.route("/api/v1/trades", [
+        {"timestamp": "2026-11-17T12:00:00.100+09:00", "price": "100", "volume": "1"},     # 실시간으로 이미 받음
+        {"timestamp": "2026-11-17T12:00:00.500+09:00", "price": "102", "volume": "3"}])    # 공백 중 체결
+
+    async def revoke_then_push(ws, n, sub):
+        if n == 1:
+            await ws.send(json.dumps(trade("trade:kr:005930", "100", "1")))
+            rest.issued.append("tok-external")
+            await ws.send(json.dumps({"type": "error", "error": {"code": "auth-revoked", "message": "x"}}))
+            await ws.close()
+        else:
+            await ws.send(json.dumps(trade("trade:kr:005930", "101", "1", ts="2026-11-17T12:00:01.000+09:00")))
+            await asyncio.sleep(0.5)       # 보충 태스크가 끝날 시간
+            await ws.send(json.dumps(trade("trade:kr:005930", "103", "1", ts="2026-11-17T12:00:02.000+09:00")))
+    fws.after_declare = revoke_then_push
+    db = tmp_path / "live.db"
+    out = run_with_server(fws, lambda url: R.record_async(c, ["trade:kr:005930"], db=db, raw=False, max_messages=3,
+                                                          url=url, sleep=fast_sleep, flush_interval=0.05))
+    con = sqlite3.connect(db)
+    prices = sorted(R.from_e4(p) for (p,) in con.execute("SELECT price_e4 FROM trades"))
+    assert prices == ["100", "101", "102", "103"] and out["backfilled"] == 1
+
+
+def test_no_backfill_flag_keeps_gap_only(setup, tmp_path):  # noqa: F811
+    rest, fws, c = setup
+    rest.route("/api/v1/trades", [{"timestamp": "2026-11-17T12:00:00.500+09:00", "price": "102", "volume": "3"}])
+
+    async def revoke_then_push(ws, n, sub):
+        if n == 1:
+            await ws.send(json.dumps(trade("trade:kr:005930", "100", "1")))
+            rest.issued.append("tok-external")
+            await ws.send(json.dumps({"type": "error", "error": {"code": "auth-revoked", "message": "x"}}))
+            await ws.close()
+        else:
+            await ws.send(json.dumps(trade("trade:kr:005930", "101", "1")))
+            await asyncio.sleep(0.3)
+    fws.after_declare = revoke_then_push
+    db = tmp_path / "live.db"
+    run_with_server(fws, lambda url: R.record_async(c, ["trade:kr:005930"], db=db, raw=False, max_messages=2,
+                                                    backfill=False, url=url, sleep=fast_sleep, flush_interval=0.05))
+    assert sqlite3.connect(db).execute("SELECT count(*) FROM trades").fetchone()[0] == 2

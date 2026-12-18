@@ -246,7 +246,7 @@ def h_rt_record(c, a):
         return asyncio.run(record_async(c, a.topics, db=_P(a.db) if a.db else None,
                                         raw_dir=_P(a.raw_dir) if a.raw_dir else None, raw=not a.no_raw,
                                         seconds=a.seconds, max_messages=a.count, book_interval=a.book_interval,
-                                        on_event=progress, resync=not a.no_resync))
+                                        book_depth=a.book_depth, backfill=not a.no_backfill, on_event=progress, resync=not a.no_resync))
     except KeyboardInterrupt:
         return {"stopped": "ctrl-c"}
 
@@ -443,6 +443,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--db", help="SQLite 경로 (기본 ~/.local/share/toss/live.db, TOSS_DATA 로 변경)")
     s.add_argument("--raw-dir"), s.add_argument("--no-raw", action="store_true", help="원본 NDJSON 기록 안 함")
     s.add_argument("--book-interval", type=float, default=1.0, help="최우선 호가가 그대로일 때 기록 간격(초)")
+    s.add_argument("--book-depth", type=int, metavar="N",
+                   help="호가 N단계(1~20)를 저장하고 그 안의 어느 가격·잔량이든 바뀌면 기록 (기본: 5단계 저장, 최우선 호가가 바뀔 때만 기록)")
+    s.add_argument("--no-backfill", action="store_true", help="재연결 뒤 REST 로 체결을 보충하지 않음")
     s.add_argument("--no-resync", action="store_true")
     s.set_defaults(fn=h_rt_record)
 
