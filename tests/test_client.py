@@ -1,4 +1,5 @@
 import json
+import sys
 import threading
 
 import pytest
@@ -31,8 +32,10 @@ def test_token_cached_and_shared_across_clients(fake, tmp_path):
     a.market.prices("005930")
     b.market.prices(["005930"])
     assert fake.issued == ["tok-1"]          # 두 클라이언트(=두 프로세스 가정)가 토큰 1개를 공유
-    cache = json.loads((tmp_path / "token.json").read_text())
-    assert cache["token"] == "tok-1" and oct((tmp_path / "token.json").stat().st_mode)[-3:] == "600"
+    cache = json.loads((tmp_path / "token.json").read_text(encoding="utf-8"))
+    assert cache["token"] == "tok-1"
+    if sys.platform != "win32":              # Windows 에는 POSIX 권한 비트가 없다
+        assert oct((tmp_path / "token.json").stat().st_mode)[-3:] == "600"
 
 
 def test_concurrent_first_issue_happens_once(fake, tmp_path):

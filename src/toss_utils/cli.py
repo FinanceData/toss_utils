@@ -236,7 +236,7 @@ def h_stream(c, a):
     from .stream import RealtimeStream, ensure_available
     ensure_available()
     stream = RealtimeStream(c, a.topics, resync=not a.no_resync)
-    logf = open(a.log, "a") if a.log else None
+    logf = open(a.log, "a", encoding="utf-8") if a.log else None
 
     async def run():
         agen = stream.events()
@@ -334,7 +334,7 @@ def h_policy(c, a):
         return {"policy": asdict(pol)}
     if a.action == "kill":
         kill_switch_path(home).parent.mkdir(parents=True, exist_ok=True)
-        kill_switch_path(home).write_text("killed\n")
+        kill_switch_path(home).write_text("killed\n", encoding="utf-8")
         return {"kill_switch": True, "note": "새 주문·정정·조건주문 등록이 차단됩니다. 취소는 가능합니다."}
     if a.action == "unkill":
         kill_switch_path(home).unlink(missing_ok=True)

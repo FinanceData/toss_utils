@@ -99,7 +99,7 @@ def test_stdio_server_stdout_is_pure_jsonrpc(tmp_path):
         {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
     ]
     p = subprocess.Popen([sys.executable, "-m", "toss_utils.mcp_server"], stdin=subprocess.PIPE,
-                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=envv, cwd=tmp_path, text=True)
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=envv, cwd=tmp_path, text=True, encoding="utf-8")
     try:
         for m in msgs:
             p.stdin.write(json.dumps(m) + "\n")

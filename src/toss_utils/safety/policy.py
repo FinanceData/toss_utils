@@ -31,7 +31,7 @@ class Policy:
     def load(cls, home: Path) -> "Policy":
         p = home / "policy.json"
         try:
-            data = json.loads(p.read_text())
+            data = json.loads(p.read_text(encoding="utf-8"))
         except FileNotFoundError:
             return cls()
         known = {f.name for f in fields(cls)}
@@ -40,7 +40,7 @@ class Policy:
     def save(self, home: Path) -> Path:
         p = home / "policy.json"
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps(asdict(self), indent=2, ensure_ascii=False))
+        p.write_text(json.dumps(asdict(self), indent=2, ensure_ascii=False), encoding="utf-8")
         return p
 
     def set(self, key: str, raw: str) -> None:
@@ -80,14 +80,14 @@ class Ledger:
     def add(self, **rec) -> None:
         rec = {"ts": time.time(), "date": datetime.now(KST).date().isoformat(), **rec}
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with open(self.path, "a") as f:
+        with open(self.path, "a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False, default=str) + "\n")
 
     def today_krw(self) -> Decimal:
         today = datetime.now(KST).date().isoformat()
         total = Decimal(0)
         try:
-            lines = self.path.read_text().splitlines()
+            lines = self.path.read_text(encoding="utf-8").splitlines()
         except FileNotFoundError:
             return total
         for line in lines:

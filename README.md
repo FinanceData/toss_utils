@@ -35,6 +35,8 @@ curl -s https://api.ipify.org
 
 ### 1-2. 패키지 설치
 
+Python 3.11 이상, macOS·Linux·Windows에서 동작합니다.
+
 ```bash
 uv sync
 ```

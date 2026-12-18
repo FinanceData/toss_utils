@@ -5,7 +5,6 @@
 """
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import time
@@ -13,11 +12,24 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import httpx
+from filelock import FileLock  # macOS·Linux·Windows 공통 파일 락 (fcntl 은 Windows 에 없음)
 
 from .config import Credentials, toss_home
 from .errors import from_response
 
 REFRESH_MARGIN_SEC = 300  # 만료 5분 전이면 새로 발급
+
+
+def _replace(src: Path, dst: Path, tries: int = 20) -> None:
+    """원자적 교체. Windows 는 다른 프로세스가 dst 를 여는 순간 PermissionError 를 내므로 잠깐 뒤 다시 시도한다."""
+    for i in range(tries):
+        try:
+            src.replace(dst)
+            return
+        except PermissionError:
+            if i == tries - 1:
+                raise
+            time.sleep(0.05)
 
 
 class TokenStore:
@@ -31,16 +43,12 @@ class TokenStore:
     @contextmanager
     def _locked(self):
         self.home.mkdir(parents=True, exist_ok=True)
-        with open(self.lock_path, "w") as lk:
-            fcntl.flock(lk, fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                fcntl.flock(lk, fcntl.LOCK_UN)
+        with FileLock(self.lock_path):
+            yield
 
     def _read_cache(self) -> dict | None:
         try:
-            c = json.loads(self.cache_path.read_text())
+            c = json.loads(self.cache_path.read_text(encoding="utf-8"))
         except (FileNotFoundError, json.JSONDecodeError):
             return None
         # 다른 client_id 로 발급된 캐시(키 재발급 등)는 쓰지 않는다
@@ -63,9 +71,9 @@ class TokenStore:
         c = {"token": body["access_token"], "expires_at": time.time() + int(body["expires_in"]),
              "client_id": self.credentials.client_id, "issued_at": time.time()}
         tmp = self.cache_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(c))
-        os.chmod(tmp, 0o600)
-        tmp.replace(self.cache_path)
+        tmp.write_text(json.dumps(c), encoding="utf-8")
+        os.chmod(tmp, 0o600)  # Windows 에서는 효과 없음 (사용자 폴더 기본 권한으로 보호)
+        _replace(tmp, self.cache_path)
         return c
 
     def get(self) -> str:
