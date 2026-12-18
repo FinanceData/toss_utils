@@ -12,6 +12,8 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 
+from ..textio import read_lines, read_text
+
 KST = timezone(timedelta(hours=9))
 
 
@@ -31,7 +33,7 @@ class Policy:
     def load(cls, home: Path) -> "Policy":
         p = home / "policy.json"
         try:
-            data = json.loads(p.read_text(encoding="utf-8"))
+            data = json.loads(read_text(p))
         except FileNotFoundError:
             return cls()
         known = {f.name for f in fields(cls)}
@@ -87,7 +89,7 @@ class Ledger:
         today = datetime.now(KST).date().isoformat()
         total = Decimal(0)
         try:
-            lines = self.path.read_text(encoding="utf-8").splitlines()
+            lines = read_lines(self.path)
         except FileNotFoundError:
             return total
         for line in lines:

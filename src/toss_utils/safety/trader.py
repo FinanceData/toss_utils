@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING
 from ..errors import SafetyError, TossAPIError
 from ..tracking import Lineage, track
 from .policy import KST, Ledger, Policy, is_killed
+from ..textio import read_text
 
 if TYPE_CHECKING:
     from ..client import TossClient
@@ -381,7 +382,7 @@ class Trader:
         except FileNotFoundError:
             raise SafetyError(f"확인 ID 가 없거나 이미 사용·만료되었습니다: {confirm_id}")
         try:
-            rec = json.loads(claimed.read_text(encoding="utf-8"))
+            rec = json.loads(read_text(claimed))
             if time.time() > rec["expires_at"]:
                 raise SafetyError("확인 유효 시간이 지났습니다. 다시 미리보기(prepare)를 하세요.")
             policy = self.policy
@@ -438,7 +439,7 @@ class Trader:
         if not self.pending_dir.exists():
             return out
         for p in sorted(self.pending_dir.glob("*.json")):
-            r = json.loads(p.read_text(encoding="utf-8"))
+            r = json.loads(read_text(p))
             left = int(r["expires_at"] - time.time())
             if left <= 0:
                 p.unlink(missing_ok=True)

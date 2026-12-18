@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .errors import TossAPIError
+from .textio import read_lines
 
 if TYPE_CHECKING:
     from .client import TossClient
@@ -35,7 +36,7 @@ class Lineage:
 
     def _edges(self) -> list[dict]:
         try:
-            lines = self.path.read_text(encoding="utf-8").splitlines()
+            lines = read_lines(self.path)
         except FileNotFoundError:
             return []
         out = []

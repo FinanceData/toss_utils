@@ -16,6 +16,7 @@ from filelock import FileLock  # macOS·Linux·Windows 공통 파일 락 (fcntl 
 
 from .config import Credentials, toss_home
 from .errors import from_response
+from .textio import read_text
 
 REFRESH_MARGIN_SEC = 300  # 만료 5분 전이면 새로 발급
 
@@ -48,7 +49,7 @@ class TokenStore:
 
     def _read_cache(self) -> dict | None:
         try:
-            c = json.loads(self.cache_path.read_text(encoding="utf-8"))
+            c = json.loads(read_text(self.cache_path))
         except (FileNotFoundError, json.JSONDecodeError):
             return None
         # 다른 client_id 로 발급된 캐시(키 재발급 등)는 쓰지 않는다

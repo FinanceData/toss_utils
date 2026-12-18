@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .errors import ConfigError
+from .textio import read_text
 
 DEFAULT_BASE_URL = "https://openapi.tossinvest.com"
 
@@ -21,7 +22,7 @@ def load_dotenv(path: str | Path = ".env") -> None:
     p = Path(path)
     if not p.is_file():
         return
-    for line in p.read_text(encoding="utf-8").splitlines():
+    for line in read_text(p).splitlines():
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
@@ -51,7 +52,7 @@ class Settings:
 
     def _read(self) -> dict:
         try:
-            return json.loads(self.path.read_text(encoding="utf-8"))
+            return json.loads(read_text(self.path))
         except (FileNotFoundError, json.JSONDecodeError):
             return {}
 
