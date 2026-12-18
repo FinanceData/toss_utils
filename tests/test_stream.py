@@ -221,16 +221,28 @@ def test_slow_consumer_does_not_lose_order_events(setup):
 
 
 # ---------------------------------------------------------------- CLI · MCP 도구
-def test_cli_stream_prints_ndjson(setup, monkeypatch, capsys):
+def test_cli_realtime_record_to_db(setup, monkeypatch, tmp_path, capsys):
+    """`toss realtime record` 는 받은 이벤트를 원본 NDJSON.gz + SQLite 에 기록하고 요약 JSON 을 출력한다."""
     rest, fws, c = setup
+
+    async def push(ws, n, sub):
+        for sym in ("005930", "000660"):
+            await ws.send(json.dumps({"type": "message", "topic": f"trade:kr:{sym}",
+                                      "data": {"price": "100", "volume": "1",
+                                               "timestamp": "2026-12-18T10:00:00+09:00"}}))
+    fws.after_declare = push
+    db = tmp_path / "live.db"
 
     async def go(url):
         monkeypatch.setenv("TOSS_WS_URL", url)
-        return await asyncio.to_thread(cli_main, ["stream", "trade:kr:005930", "trade:kr:000660", "--count", "2"],
-                                       client_factory=lambda: c)
+        return await asyncio.to_thread(
+            cli_main, ["realtime", "record", "trade:kr:005930", "trade:kr:000660", "--count", "2", "--db", str(db),
+                       "--raw-dir", str(tmp_path / "raw")], client_factory=lambda: c)
     assert run_with_server(fws, go) == 0
-    lines = [json.loads(x) for x in capsys.readouterr().out.strip().splitlines()]
-    assert [x["type"] for x in lines].count("message") == 2 and lines[0]["type"] == "status"
+    out = json.loads(capsys.readouterr().out)
+    assert out["messages"] == 2 and out["trades"] == 2
+    import sqlite3
+    assert sqlite3.connect(db).execute("SELECT count(*) FROM trades").fetchone()[0] == 2
 
 
 def test_mcp_sample_realtime_tool(setup, monkeypatch):

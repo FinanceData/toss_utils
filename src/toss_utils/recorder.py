@@ -239,7 +239,7 @@ class Aggregator:
 def connect_db(path: Path, readonly: bool = False) -> sqlite3.Connection:
     if readonly:
         if not Path(path).exists():
-            raise FileNotFoundError(f"실시간 DB 가 없습니다: {path}. 먼저 `toss record ...` 로 기록을 시작하세요.")
+            raise FileNotFoundError(f"실시간 DB 가 없습니다: {path}. 먼저 `toss realtime record ...` 로 기록을 시작하세요.")
         con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5, check_same_thread=False)
     else:
         Path(path).parent.mkdir(parents=True, exist_ok=True)

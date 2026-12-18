@@ -210,12 +210,12 @@ def test_cli_live_reads_without_credentials(tmp_path, monkeypatch, capsys):
     db = tmp_path / "live.db"
     _seed(db)
     monkeypatch.delenv("TOSS_CLIENT_ID", raising=False)
-    assert cli_main(["--compact", "live", "book", "005930", "--db", str(db)]) == 0
+    assert cli_main(["--compact", "realtime", "book", "005930", "--db", str(db)]) == 0
     b = json.loads(capsys.readouterr().out)
     assert b["bid1"] == "193500" and b["ask1"] == "193600" and b["spread"] == "100" and b["state"] == "normal"
-    assert cli_main(["live", "bars", "005930", "--db", str(db), "--minutes", "100000000"]) == 0
+    assert cli_main(["realtime", "bars", "005930", "--db", str(db), "--minutes", "100000000"]) == 0
     assert json.loads(capsys.readouterr().out)[0]["volume"] == "15"
-    assert cli_main(["live", "status", "--db", str(tmp_path / "none.db")]) == 1      # 기록 없음 → 설정 오류
+    assert cli_main(["realtime", "status", "--db", str(tmp_path / "none.db")]) == 1      # 기록 없음 → 설정 오류
 
 
 def test_mcp_live_tools_read_db(tmp_path, monkeypatch):

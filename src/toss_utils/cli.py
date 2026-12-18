@@ -228,46 +228,8 @@ def h_cond(c, a):
     return _maybe_submit(c, a, pv)
 
 
-def h_stream(c, a):
-    """실시간 이벤트를 NDJSON(한 줄에 JSON 하나)으로 stdout 에 흘려보낸다."""
-    import asyncio
-    import time as _time
-
-    from .stream import RealtimeStream, ensure_available
-    ensure_available()
-    stream = RealtimeStream(c, a.topics, resync=not a.no_resync)
-    logf = open(a.log, "a", encoding="utf-8") if a.log else None
-
-    async def run():
-        agen = stream.events()
-        n = 0
-        try:
-            async for ev in agen:
-                ev.setdefault("ts", _time.time())
-                line = json.dumps(ev, ensure_ascii=False)
-                print(line, flush=True)
-                if logf:
-                    logf.write(line + "\n")
-                    logf.flush()
-                if ev.get("type") == "message":
-                    n += 1
-                    if a.count and n >= a.count:
-                        return
-        finally:
-            await agen.aclose()
-
-    try:
-        asyncio.run(asyncio.wait_for(run(), a.seconds) if a.seconds else run())
-    except (asyncio.TimeoutError, KeyboardInterrupt):
-        pass
-    finally:
-        if logf:
-            logf.close()
-    return None
-
-
-def h_record(c, a):
-    """WebSocket 연결 1개로 원본 NDJSON.gz + SQLite(WAL) 에 기록. 다른 프로세스는 `toss live` 로 동시에 조회."""
+def h_rt_record(c, a):
+    """WebSocket 연결 1개로 원본 NDJSON.gz + SQLite(WAL) 에 기록. 다른 프로세스는 `toss realtime status|bars|...` 로 동시에 조회."""
     import asyncio
     import sys as _sys
     from pathlib import Path as _P
@@ -289,7 +251,7 @@ def h_record(c, a):
         return {"stopped": "ctrl-c"}
 
 
-def h_live(c, a):
+def h_rt_query(c, a):
     from pathlib import Path as _P
 
     from . import recorder as R
@@ -299,7 +261,7 @@ def h_live(c, a):
     if a.action == "orders":
         return R.query_orders(db)
     if not a.symbol:
-        raise ValueError(f"사용법: toss live {a.action} SYMBOL")
+        raise ValueError(f"사용법: toss realtime {a.action} SYMBOL")
     sym = a.symbol.upper()
     if a.action == "bars":
         return R.query_bars(db, sym, a.minutes, a.interval)
@@ -309,7 +271,7 @@ def h_live(c, a):
         return R.query_trades(db, sym, a.limit)
 
 
-def h_archive(c, a):
+def h_rt_archive(c, a):
     from datetime import datetime as _dt
     from pathlib import Path as _P
 
@@ -472,34 +434,36 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--cursor"), s.add_argument("--page-size", dest="limit", type=int)
     s.set_defaults(fn=h_cond, post=_cond_args)
 
-    s = sub.add_parser("stream", help="실시간 체결·호가·주문 이벤트 (NDJSON). 계정당 동시 연결 2개 한도 주의")
-    s.add_argument("topics", nargs="+", help="trade:kr:005930 · orderbook:us:AAPL · order · cond")
-    s.add_argument("--seconds", type=float, help="이 시간(초)이 지나면 종료")
-    s.add_argument("--count", type=int, help="실시간 데이터(message) N개를 받으면 종료")
-    s.add_argument("--no-resync", action="store_true", help="주문 채널 연결 직후 REST 스냅샷 생략")
-    s.add_argument("--log", help="받은 이벤트를 이 파일에 JSONL 로 추가 기록")
-    s.set_defaults(fn=h_stream)
+    rt = sub.add_parser("realtime", help="실시간 수집·조회·보관. record 만 키·연결을 쓰고, [조회]·archive 는 기록된 SQLite 만 읽음")
+    rts = rt.add_subparsers(dest="rt_cmd", required=True, metavar="ACTION")
 
-    s = sub.add_parser("record", help="실시간 기록: 원본 NDJSON.gz + SQLite(WAL). 연결 1개 사용")
+    s = rts.add_parser("record", help="WebSocket 연결 1개로 원본 NDJSON.gz + SQLite(WAL) 에 기록")
     s.add_argument("topics", nargs="+", help="trade:kr:005930 · orderbook:kr:005930 · order · cond")
     s.add_argument("--seconds", type=float), s.add_argument("--count", type=int, help="실시간 데이터 N건 후 종료")
     s.add_argument("--db", help="SQLite 경로 (기본 ~/.local/share/toss/live.db, TOSS_DATA 로 변경)")
     s.add_argument("--raw-dir"), s.add_argument("--no-raw", action="store_true", help="원본 NDJSON 기록 안 함")
     s.add_argument("--book-interval", type=float, default=1.0, help="최우선 호가가 그대로일 때 기록 간격(초)")
     s.add_argument("--no-resync", action="store_true")
-    s.set_defaults(fn=h_record)
+    s.set_defaults(fn=h_rt_record)
 
-    s = sub.add_parser("live", help="기록 중인 SQLite 를 조회 (WebSocket 연결을 쓰지 않음, 키 불필요)")
-    s.add_argument("action", choices=["status", "bars", "book", "trades", "orders"])
-    s.add_argument("symbol", nargs="?")
-    s.add_argument("--minutes", type=float, default=30), s.add_argument("--interval", choices=["1s", "1m"], default="1m")
-    s.add_argument("--limit", type=int, default=20), s.add_argument("--db")
-    s.set_defaults(fn=h_live, offline=True)
+    for name, helptext in (("status", "[조회] 기록 현황 (행 수, 종목, 최근 공백)"), ("bars", "[조회] SYMBOL 의 최근 1초·1분 봉"),
+                           ("book", "[조회] SYMBOL 의 최근 호가"), ("trades", "[조회] SYMBOL 의 최근 체결"),
+                           ("orders", "[조회] 기록된 내 주문의 최신 상태")):
+        s = rts.add_parser(name, help=helptext)
+        if name in ("bars", "book", "trades"):
+            s.add_argument("symbol")
+        if name == "bars":
+            s.add_argument("--minutes", type=float, default=30)
+            s.add_argument("--interval", choices=["1s", "1m"], default="1m")
+        if name == "trades":
+            s.add_argument("--limit", type=int, default=20)
+        s.add_argument("--db")
+        s.set_defaults(fn=h_rt_query, offline=True, action=name)
 
-    s = sub.add_parser("archive", help="하루치를 Parquet 로 보관하고 오래된 SQLite 행 정리 (duckdb 필요)")
+    s = rts.add_parser("archive", help="하루치를 Parquet 로 보관하고 오래된 SQLite 행 정리 (duckdb 필요)")
     s.add_argument("--date", help="YYYY-MM-DD (KST, 기본 오늘)"), s.add_argument("--out"), s.add_argument("--db")
     s.add_argument("--prune-days", type=int, help="이 일수보다 오래된 SQLite 행 삭제")
-    s.set_defaults(fn=h_archive, offline=True)
+    s.set_defaults(fn=h_rt_archive, offline=True)
 
     s = sub.add_parser("policy", help="거래 안전 정책·킬 스위치")
     s.add_argument("action", choices=["show", "set", "kill", "unkill"])
@@ -527,7 +491,7 @@ def main(argv: list[str] | None = None, client_factory=None) -> int:
             client = client_factory()
         with client:
             result = args.fn(client, args)
-            if result is not None:          # stream 은 직접 NDJSON 을 출력하고 None 을 돌려줌
+            if result is not None:          # None 이면 출력 생략
                 _out(result, args.compact)
         return EXIT_OK
     except SafetyError as e:
