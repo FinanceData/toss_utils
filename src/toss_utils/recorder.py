@@ -21,6 +21,7 @@ import queue
 import sqlite3
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from decimal import ROUND_HALF_EVEN, Decimal
@@ -32,6 +33,9 @@ if TYPE_CHECKING:
 
 KST = timezone(timedelta(hours=9))
 P_SCALE, Q_SCALE = 10_000, 1_000_000
+DEFAULT_BOOK_LEVELS = 5       # book_top 에 저장하는 호가 단계 수 (--book-depth 로 변경)
+BACKFILL_COUNT = 50           # 재연결 직후 종목마다 REST 로 보충하는 최근 체결 수 (API 최대)
+SEEN_KEEP = 500               # 보충 때 중복을 걸러내기 위해 종목마다 기억하는 최근 체결 수
 OPEN_ORDER = ("PENDING", "PARTIAL_FILLED", "PENDING_CANCEL", "PENDING_REPLACE")
 
 
@@ -135,11 +139,17 @@ class Batch:
 class Aggregator:
     """이벤트를 받아 메모리에서 봉·최우선 호가·공백을 계산하고, drain() 때 쓸 행을 돌려준다."""
 
-    def __init__(self, book_interval: float = 1.0):
+    def __init__(self, book_interval: float = 1.0, book_depth: int | None = None):
+        """book_depth: None 이면 기존 동작(5단계 저장, 최우선 호가가 바뀔 때만 기록).
+        정수 N 이면 N단계를 저장하고, N단계 중 어느 가격·잔량이든 바뀌면 기록한다."""
+        if book_depth is not None and not 1 <= book_depth <= 20:
+            raise ValueError("book_depth 는 1~20")
+        self.book_depth = book_depth
         self.book_interval_ns = int(book_interval * 1e9)
+        self._seen: dict[str, tuple[deque, set]] = {}     # 종목 → 최근 체결 키 (보충 중복 제거용)
         self.b1s: dict[tuple, Bar] = {}       # flush 사이의 증분 봉
         self.b1m: dict[tuple, Bar] = {}
-        self.last_book: dict[str, tuple] = {}     # symbol → (bid1, ask1, recv_ns)
+        self.last_book: dict[str, tuple] = {}     # symbol → (비교 키, recv_ns)
         self.gap_start: int | None = None
         self.gap_reason: str | None = None
         self.last_msg_ns: int | None = None
@@ -187,6 +197,7 @@ class Aggregator:
         market, sym = self._split(topic)
         p, q = to_e4(d["price"]), to_e6(d["volume"])
         ts = iso_to_ns(d.get("timestamp"), recv_ns)
+        self._remember(sym, (ts, p, q))
         self.batch.trades.append((ts, recv_ns, sym, market, p, q))
         self.counts["trades"] += 1
         for store, key in ((self.b1s, (sym, ts // 1_000_000_000)), (self.b1m, (sym, ts // 60_000_000_000))):
@@ -195,6 +206,35 @@ class Aggregator:
                 store[key] = bar = Bar(p, p, p, p)
             bar.add(p, q)
 
+    def _remember(self, sym: str, key: tuple) -> bool:
+        """최근 체결 키를 기억한다. 이미 있던 키면 False."""
+        dq, seen = self._seen.setdefault(sym, (deque(), set()))
+        if key in seen:
+            return False
+        dq.append(key)
+        seen.add(key)
+        if len(dq) > SEEN_KEEP:
+            seen.discard(dq.popleft())
+        return True
+
+    def add_backfill(self, topic: str, rows: list[dict], recv_ns: int) -> int:
+        """재연결 공백을 REST 최근 체결로 보충한다. 이미 기록한 체결(같은 시각·가격·수량)은 건너뛴다.
+        실시간에서는 같은 키의 정상 체결이 여럿 있을 수 있으므로(시퀀스가 없음), 실시간 체결은 걸러내지 않는다.
+        보충분은 체결 행과 봉에 똑같이 반영된다."""
+        added = 0
+        for r in sorted(rows, key=lambda r: r.get("timestamp") or ""):
+            try:
+                key = (iso_to_ns(r.get("timestamp"), recv_ns), to_e4(r["price"]), to_e6(r["volume"]))
+            except (KeyError, ArithmeticError, ValueError):
+                continue
+            seen = self._seen.get(self._split(topic)[1])
+            if seen and key in seen[1]:
+                continue
+            self._trade(topic, {"price": r["price"], "volume": r["volume"], "timestamp": r.get("timestamp")}, recv_ns)
+            added += 1
+        self.counts["backfilled"] = self.counts.get("backfilled", 0) + added
+        return added
+
     def _book(self, topic, d, recv_ns):
         market, sym = self._split(topic)
         self.counts["book_frames"] += 1
@@ -202,14 +242,20 @@ class Aggregator:
         if not asks or not bids:
             return
         a1, b1 = to_e4(asks[0]["price"]), to_e4(bids[0]["price"])
+        levels = self.book_depth or DEFAULT_BOOK_LEVELS
+        if self.book_depth is None:
+            sig = (b1, a1)                        # 기존 동작: 최우선 호가만 비교
+        else:                                     # 저장하는 N단계의 가격·잔량 전체를 비교
+            sig = (tuple((to_e4(x["price"]), to_e6(x["volume"])) for x in bids[:levels]),
+                   tuple((to_e4(x["price"]), to_e6(x["volume"])) for x in asks[:levels]))
         last = self.last_book.get(sym)
-        changed = last is None or (b1, a1) != last[:2]
-        if not changed and recv_ns - last[2] < self.book_interval_ns:
-            return                            # 최우선 호가가 그대로면 book_interval 마다 한 번만
-        self.last_book[sym] = (b1, a1, recv_ns)
+        changed = last is None or sig != last[0]
+        if not changed and recv_ns - last[1] < self.book_interval_ns:
+            return                                # 그대로면 book_interval 마다 한 번만
+        self.last_book[sym] = (sig, recv_ns)
         self.batch.book.append((sym, iso_to_ns(d.get("timestamp"), recv_ns), recv_ns, b1, to_e6(bids[0]["volume"]),
                                 a1, to_e6(asks[0]["volume"]), a1 - b1, 0 if a1 > b1 else 1 if a1 == b1 else 2,
-                                json.dumps(bids[:5]), json.dumps(asks[:5])))
+                                json.dumps(bids[:levels]), json.dumps(asks[:levels])))
         self.counts["book_rows"] += 1
 
     def _order_event(self, kind, d, recv_ns):
@@ -342,11 +388,13 @@ class RawLog:
 async def record_async(client: "TossClient", topics: Iterable[str], *, db: Path | None = None,
                        raw_dir: Path | None = None, raw: bool = True, seconds: float | None = None,
                        max_messages: int | None = None, flush_interval: float = 0.25,
-                       book_interval: float = 1.0, on_event=None, **stream_kw) -> dict:
+                       book_interval: float = 1.0, book_depth: int | None = None, backfill: bool = True,
+                       on_event=None, **stream_kw) -> dict:
+    """backfill: 재연결로 생긴 공백을 REST 최근 체결(종목당 최대 50건)로 보충한다 (시세는 LOSSY 라 완전하진 않음)."""
     from .stream import RealtimeStream
     db = Path(db or default_db())
     stream = RealtimeStream(client, topics, **stream_kw)
-    agg = Aggregator(book_interval)
+    agg = Aggregator(book_interval, book_depth)
     writer = Writer(db)
     writer.start()
     rawlog = RawLog(Path(raw_dir or data_home() / "raw")) if raw else None
@@ -363,6 +411,22 @@ async def record_async(client: "TossClient", topics: Iterable[str], *, db: Path 
             if writer.error:
                 raise writer.error
 
+    bf_tasks: set[asyncio.Task] = set()
+
+    async def backfill_trades():
+        """종목마다 최근 체결을 받아 집계기에 합친다. REST 는 스레드에서, 집계기 갱신은 이벤트 루프에서 한다."""
+        for t, code in sorted(stream.topics):
+            if not t.startswith("trade:"):
+                continue
+            try:
+                res = await asyncio.to_thread(client.market.trades, code, BACKFILL_COUNT)
+            except Exception as e:  # noqa: BLE001 — 보충 실패가 기록을 멈추면 안 된다
+                if on_event:
+                    on_event({"type": "error", "error": {"code": "backfill-failed", "message": f"{code}: {e}"}})
+                continue
+            rows = res if isinstance(res, list) else (res or {}).get("trades") or []
+            agg.add_backfill(f"{t}:{code}", rows, time.time_ns())
+
     async def consume():
         nonlocal n_msg
         agen = stream.events()
@@ -371,7 +435,13 @@ async def record_async(client: "TossClient", topics: Iterable[str], *, db: Path 
                 recv = time.time_ns()
                 if rawlog:
                     rawlog.write(ev, recv)
+                reconnected = ev.get("type") == "status" and ev.get("state") == "connected" \
+                    and agg.gap_start is not None
                 agg.on_event(ev, recv)
+                if reconnected and backfill:
+                    task = asyncio.create_task(backfill_trades())
+                    bf_tasks.add(task)
+                    task.add_done_callback(bf_tasks.discard)
                 if on_event:
                     on_event(ev)
                 if ev.get("type") == "message":
@@ -392,6 +462,10 @@ async def record_async(client: "TossClient", topics: Iterable[str], *, db: Path 
             await consume()
     finally:
         ft.cancel()
+        for t in list(bf_tasks):
+            t.cancel()
+        if bf_tasks:
+            await asyncio.gather(*bf_tasks, return_exceptions=True)
         writer.q.put(agg.drain())     # 마지막 묶음
         writer.q.put(None)
         await asyncio.to_thread(writer.join)
