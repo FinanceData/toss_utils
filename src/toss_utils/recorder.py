@@ -524,7 +524,7 @@ def archive(db: Path, out_dir: Path, date: str, prune_days: int | None = None) -
             names = [d[0] for d in cur.description]
             tmp = tmp_dir / f"{table}.csv"
             n = 0
-            with open(tmp, "w", newline="") as f:     # 정수·문자열만 있으므로 CSV 를 거쳐도 값이 바뀌지 않음
+            with open(tmp, "w", newline="", encoding="utf-8") as f:     # 정수·문자열만 있으므로 CSV 를 거쳐도 값이 바뀌지 않음
                 w = csv.writer(f)
                 w.writerow(names)
                 for row in cur:

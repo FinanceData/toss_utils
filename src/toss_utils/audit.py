@@ -15,5 +15,5 @@ class AuditLog:
             return
         rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), **fields}
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with open(self.path, "a") as f:
+        with open(self.path, "a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False, default=str) + "\n")

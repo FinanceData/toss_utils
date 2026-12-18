@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .errors import TossAPIError
+from .textio import read_lines
 
 if TYPE_CHECKING:
     from .client import TossClient
@@ -30,12 +31,12 @@ class Lineage:
         """event: create | modify | cancel. from_id 는 정정·취소 대상(직전) ID."""
         rec = {"ts": time.time(), "event": event, "from": from_id, "to": new_id, **extra}
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with open(self.path, "a") as f:
+        with open(self.path, "a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
     def _edges(self) -> list[dict]:
         try:
-            lines = self.path.read_text().splitlines()
+            lines = read_lines(self.path)
         except FileNotFoundError:
             return []
         out = []
