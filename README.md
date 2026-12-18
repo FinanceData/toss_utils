@@ -62,7 +62,7 @@ ln -s "$PWD/.env" ~/.config/toss/.env
 ```
 
 - `~/.local/bin/toss`가 생깁니다. editable 설치라서 소스를 고치면 다시 설치하지 않아도 바로 반영됩니다. 의존성을 바꿨을 때만 `uv tool install --editable . --force`를 실행하세요.
-- 자격증명은 `--env-file` → `./.env` → `~/.config/toss/.env` 순서로 찾습니다.
+- 자격증명은 `--env-file` → `./.env` → `~/.config/toss/.env` → `~/.env`(사용자 홈) 순서로 찾습니다. 먼저 찾은 값이 우선하고, 이미 설정된 환경변수는 덮어쓰지 않습니다.
 - 전역 설치 없이 이 폴더 안에서만 쓸 거라면 명령 앞에 `uv run`을 붙이면 됩니다 (예: `uv run toss ...`).
 - 제거: `uv tool uninstall toss-utils` (uv는 도구 이름을 `toss-utils`로 표기합니다)
 

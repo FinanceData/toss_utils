@@ -9,6 +9,7 @@ import argparse
 import json
 import sys
 from itertools import islice
+from pathlib import Path
 
 import httpx
 
@@ -489,6 +490,7 @@ def main(argv: list[str] | None = None, client_factory=None) -> int:
             else:  # 먼저 읽은 값이 우선 (load_dotenv 는 기존 값을 덮어쓰지 않음)
                 load_dotenv(".env")
                 load_dotenv(toss_home() / ".env")
+                load_dotenv(Path.home() / ".env")        # 사용자 홈의 .env (다른 도구와 공유하는 비밀값 파일)
             client = TossClient.from_env()
         else:
             client = client_factory()

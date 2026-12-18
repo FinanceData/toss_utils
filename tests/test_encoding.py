@@ -116,3 +116,22 @@ def test_mcp_stdio_reads_cp949_files_and_emits_utf8(tmp_path, env_enc):
     assert data["ok"], data
     assert data["result"]["policy"]["denied_symbols"] == ["삼성전자"]
     assert data["result"]["today_used_krw"] == "2000"
+
+
+def test_cli_reads_credentials_from_home_dotenv(tmp_path, monkeypatch):
+    """.env 가 사용자 홈(~/.env)에만 있어도 CLI 가 자격증명을 찾는다. 아무 데도 없으면 설정 오류(1)."""
+    from toss_utils.cli import main as cli_main
+    home, cwd = tmp_path / "home", tmp_path / "cwd"
+    home.mkdir(), cwd.mkdir()
+    for k in ("TOSS_CLIENT_ID", "TOSS_CLIENT_SECRET", "TOSS_HOME"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("TOSS_HOME", str(tmp_path / "toss_home"))
+    monkeypatch.setenv("USERPROFILE", str(home)), monkeypatch.setenv("HOME", str(home))
+    monkeypatch.chdir(cwd)
+    try:
+        assert cli_main(["policy", "show"]) == 1                               # .env 가 어디에도 없음
+        (home / ".env").write_text("TOSS_CLIENT_ID=tsck_test\nTOSS_CLIENT_SECRET=tssk_test\n", encoding="utf-8")
+        assert cli_main(["policy", "show"]) == 0                               # 홈의 .env 사용
+    finally:                                                                   # load_dotenv 가 os.environ 에 직접 넣은 값 정리
+        for k in ("TOSS_CLIENT_ID", "TOSS_CLIENT_SECRET"):
+            os.environ.pop(k, None)
